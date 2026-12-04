@@ -165,3 +165,33 @@ def test_empty_code_taken_from_barcode(tmp_path):
     rows = read_bulletin(path, issues)
     assert [r.eof_code for r in rows] == ["202140201"]
     assert issues and issues[0]["problem"].startswith("empty eof_code")
+
+
+def test_code_column_without_a_heading(tmp_path):
+    # moh article 15014 (02/12/2026): the first column, the EOF code, came with a blank
+    # heading and the build stopped. It is read only when every value matches its barcode.
+    import openpyxl
+
+    from ingest.normalize import UnknownHeader
+
+    def bulletin(codes):
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.append([" ", "Barcode", "Προϊόν", "ATC", "Μη Αποζημιούμενο", "Τιμή Παραγωγού", "Χονδρική Τιμή",
+                   "Λιανική Τιμή", "Δραστική ουσία", "Κάτοχος Άδειας Κυκλοφορίας", "ΦΠΑ"])  # fmt: skip
+        for code, bc, name in zip(
+            codes,
+            ["2802100402016", "2802024201023"],
+            ["DORALIN F.C.TAB 40MG/TAB ΒΤx30 (BLIST 3x10)", "MAXUDIN TABLET 20MG/TAB BTx14 (BLIST 1x14)"],
+            strict=True,
+        ):
+            ws.append([code, bc, name, "A03AB06", " ", 5.66, 5.94, 8.19, "OTILONIUM", "A.MENARINI", 0.06])
+        path = tmp_path / "moh_15014_test.xlsx"
+        wb.save(path)
+        return path
+
+    rows = read_bulletin(bulletin(["210040201", "202420102"]))
+    assert [r.eof_code for r in rows] == ["210040201", "202420102"]
+    # a column that does not match the barcodes is not taken for the code: the build stops
+    with pytest.raises(UnknownHeader, match="missing required columns"):
+        read_bulletin(bulletin(["210040201", "999999999"]))

@@ -137,6 +137,24 @@ def ean13_ok(b: str) -> bool:
     return (10 - sum(d[i] * (3 if i % 2 else 1) for i in range(12)) % 10) % 10 == d[12]
 
 
+def _code_column(body: list[tuple], i: int, barcode: int | None) -> bool:
+    """Does column `i` hold EOF codes? Every value 9 digits, each equal to the code inside the
+    barcode of its row (positions 4-12), and at least one such barcode to check against."""
+    checked = 0
+    for r in body:
+        v = _code(r[i]) if i < len(r) and r[i] is not None else ""
+        if not v:
+            continue
+        if not re.fullmatch(r"\d{9}", v):
+            return False
+        bc = _code(r[barcode]) if barcode is not None and barcode < len(r) and r[barcode] is not None else ""
+        if ean13_ok(bc) and bc.startswith("280"):
+            if bc[3:12] != v:
+                return False
+            checked += 1
+    return checked > 0
+
+
 def read_bulletin(path: Path, issues: list[dict] | None = None) -> list[PriceRow]:
     """Parse one bulletin. Rows with ambiguous values are skipped and appended to
     `issues` (if given) for manual review; with issues=None they raise."""
@@ -144,20 +162,27 @@ def read_bulletin(path: Path, issues: list[dict] | None = None) -> list[PriceRow
     ws = wb.worksheets[0]
     rows = ws.iter_rows(values_only=True)
     header = next(rows)
+    body = list(rows)
     cols: dict[str, int] = {}
+    blank: list[int] = []
     for i, h in enumerate(header):
         if h is None or str(h).strip() == "":
+            blank.append(i)
             continue
         canon = HEADER_MAP.get(_key(h))
         if canon is None:
             raise UnknownHeader(f"{path.name}: unknown column {h!r}")
         cols[canon] = i
+    if "eof_code" not in cols:
+        # moh article 15014 (02/12/2026): the code column came without a heading. A column
+        # without one is the code only if every value in it matches its row's barcode.
+        cols.update({"eof_code": i for i in blank[:1] if _code_column(body, i, cols.get("barcode"))})
     missing = {"eof_code", "barcode", "name", "price_retail"} - cols.keys()
     if missing:
         raise UnknownHeader(f"{path.name}: missing required columns {sorted(missing)}")
 
     out: list[PriceRow] = []
-    for r in rows:
+    for r in body:
         if r is None or all(c is None for c in r):
             continue
 
